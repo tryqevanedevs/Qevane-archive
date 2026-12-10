@@ -13,6 +13,7 @@ import (
  "path/filepath"
  "regexp"
  "strings"
+ "time"
 )
 var objectID = regexp.MustCompile("^[0-9a-f]{64}$")
 func handler(dir string) http.Handler {
@@ -35,9 +36,12 @@ func handler(dir string) http.Handler {
  mux.HandleFunc("GET /objects/{id}",func(w http.ResponseWriter,r *http.Request){
   id:=r.PathValue("id")
   if !objectID.MatchString(id){http.Error(w,"Invalid object ID",400);return}
-  data,err:=os.ReadFile(filepath.Join(dir,id))
+  file,err:=os.Open(filepath.Join(dir,id))
   if os.IsNotExist(err){http.NotFound(w,r);return}
   if err!=nil{http.Error(w,"Storage failure",500);return}
+  defer file.Close()
+  data,err:=io.ReadAll(io.LimitReader(file,(2<<20)+1))
+  if err!=nil || len(data)>2<<20 {http.Error(w,"Storage failure",500);return}
   sum:=sha256.Sum256(data)
   if !strings.EqualFold(hex.EncodeToString(sum[:]),id){http.Error(w,"Object integrity failure",500);return}
   w.Header().Set("Content-Type","application/json")
@@ -50,5 +54,6 @@ func main(){
  listen:=flag.String("listen","127.0.0.1:8080","listen address")
  flag.Parse()
  if err:=os.MkdirAll(*dir,0700);err!=nil{log.Fatal(err)}
- log.Fatal(http.ListenAndServe(*listen,handler(*dir)))
+ server:=&http.Server{Addr:*listen,Handler:handler(*dir),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:15*time.Second,IdleTimeout:60*time.Second,MaxHeaderBytes:16<<10}
+ log.Fatal(server.ListenAndServe())
 }
